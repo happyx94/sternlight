@@ -322,3 +322,108 @@ func TestIntegrationExportsAndCases(t *testing.T) {
 		t.Fatalf("deleted export still there: %+v", r)
 	}
 }
+
+func TestIntegrationSystemCheck(t *testing.T) {
+	l := newLive(t)
+	r := l.must(l.admin("system", "check", "--json"), "check on 5000")
+	var res checkResult
+	l.decode(r, &res)
+	if !res.OK || !strings.HasPrefix(res.Version, "0.18") || res.Role == "" || res.FailedStep != "" {
+		t.Fatalf("check on 5000: %+v", res)
+	}
+
+	pw := filepath.Join(l.dir, "pw")
+	hf := filepath.Join(l.dir, "headers")
+	writeFile(t, pw, l.env["FRIGATE_PASSWORD"])
+	writeFile(t, hf, "X-Proxy-Secret: "+l.env["FRIGATE_PROXY_SECRET"]+"\n")
+	env := map[string]string{
+		"FRIGATE_URL": l.env["FRIGATE_AUTH_URL"], "FRIGATE_HEADER_FILE": hf, "FRIGATE_INSECURE": "1",
+		"FRIGATE_USER": l.env["FRIGATE_USER"], "FRIGATE_PASSWORD_FILE": pw,
+	}
+	r = l.must(l.runEnv(env, "system", "check"), "check on the login port")
+	if !strings.Contains(r.stdout, l.env["FRIGATE_USER"]) || !strings.Contains(r.stdout, "viewer") {
+		t.Fatalf("check as viewer: %s", r.stdout)
+	}
+	if strings.Contains(r.stdout+r.stderr, l.env["FRIGATE_PASSWORD"]) {
+		t.Fatal("password in output")
+	}
+
+	bad := filepath.Join(l.dir, "bad")
+	writeFile(t, bad, "not-the-password-123")
+	env["FRIGATE_PASSWORD_FILE"] = bad
+	r = l.runEnv(env, "system", "check", "--json")
+	if r.code != exitError || strings.Contains(r.stdout+r.stderr, "not-the-password-123") {
+		t.Fatalf("bad password: %+v", r)
+	}
+	l.decode(r, &res)
+	if res.OK || res.FailedStep != "login" {
+		t.Fatalf("bad password result: %+v", res)
+	}
+}
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntegrationEventsWatch(t *testing.T) {
+	l := newLive(t)
+	waitFor(t, 3*time.Minute, "the camera", func() bool {
+		return l.admin("cameras", "snapshot", "test_cam", "-o", "-").code == 0
+	})
+	// --since from just before the start turns off the quiet first look, so
+	// it doesn't matter whether the event lands before or after it.
+	since := strconv.FormatInt(time.Now().Add(-2*time.Second).Unix(), 10)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		env := map[string]string{"FRIGATE_URL": l.env["FRIGATE_INTERNAL_URL"]}
+		done <- Run(ctx, []string{"events", "watch", "--camera", "test_cam", "--label", "doorbell", "--since", since,
+			"--interval", "1s", "--count", "2", "--json"}, Env{
+			Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return env[k] },
+		})
+	}()
+	r := l.admin("events", "create", "test_cam", "doorbell", "--duration", "3s", "--json")
+	if r.code != 0 {
+		cancel()
+		<-done
+		t.Skipf("manual events not available here: %s", r.stderr)
+	}
+	var created struct{ ID string }
+	l.decode(r, &created)
+	t.Cleanup(func() { l.admin("events", "delete", created.ID, "--yes") })
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("watch exit %d: %s", code, errb.String())
+		}
+	case <-time.After(110 * time.Second):
+		cancel()
+		<-done
+		if l.admin("events", "show", created.ID).code == 0 {
+			t.Fatalf("event %s exists but watch printed only %q (stderr %q)", created.ID, out.String(), errb.String())
+		}
+		t.Skipf("Frigate never wrote manual event %s here", created.ID)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("watch printed: %q", out.String())
+	}
+	for i, want := range []string{"new", "end"} {
+		var w struct {
+			Type  string
+			Event struct{ ID string }
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &w); err != nil {
+			t.Fatalf("line %q: %v", lines[i], err)
+		}
+		if w.Type != want || w.Event.ID != created.ID {
+			t.Fatalf("line %d: %+v, want %s %s", i, w, want, created.ID)
+		}
+	}
+}

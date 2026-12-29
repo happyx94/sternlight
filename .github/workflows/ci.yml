@@ -82,6 +82,9 @@ jobs:
           ./sternlight cameras list
           ./sternlight cameras list --json | jq -e 'map(select(.name == "test_cam")) | length == 1'
           ./sternlight recordings summary test_cam
+          ./sternlight system check
+          ./sternlight system check --json | jq -e '.ok == true'
+          ./sternlight completion bash > c.bash && bash -n c.bash
           ./sternlight cameras snapshot test_cam -o frame.jpg
           test "$(head -c 2 frame.jpg | od -An -tx1 | tr -d ' ')" = ffd8
           set +e

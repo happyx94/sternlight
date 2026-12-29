@@ -13,8 +13,8 @@ func reviewsGroup() *group {
 	return &group{
 		name:     "reviews",
 		aliases:  []string{"rv"},
-		short:    "alerts and detections: list, show, mark reviewed, clips",
-		commands: []*command{reviewsList(), reviewsShow(), reviewsMark(true), reviewsMark(false), reviewsClip()},
+		short:    "alerts and detections: list, watch, show, mark reviewed, clips",
+		commands: []*command{reviewsList(), reviewsShow(), reviewsMark(true), reviewsMark(false), reviewsClip(), reviewsWatch()},
 	}
 }
 

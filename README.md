@@ -35,6 +35,9 @@ export FRIGATE_PASSWORD_FILE=~/.config/sternlight/password
 # or: export FRIGATE_TOKEN_FILE=~/.config/sternlight/token
 ```
 
+Check it with `sternlight system check`, which connects, logs in and prints the server version, your role and
+the cameras you can see. It exits 1 and names the step that failed.
+
 8971 ships with a self-signed certificate. Point `--ca-file` (or `FRIGATE_CA_FILE`) at it, or pass `--insecure` if
 you know what you're connecting to.
 
@@ -79,8 +82,30 @@ sternlight cases create "Package theft" --description "Dec 20, porch"
 sternlight cases assign <case-id> driveway_abc123 porch_def456
 sternlight cases archive <case-id> -o case.zip
 
+sternlight system check
 sternlight system stats
 sternlight system config | jq '.cameras | keys'
+```
+
+Follow along as things happen:
+
+```sh
+sternlight events watch --camera front_door --label person
+sternlight reviews watch --severity alert --type new --json | jq -r '.review.camera'
+sternlight events watch --since 1h --type end --count 1
+```
+
+`watch` polls the API (every 5s, `--interval` to change) and prints one line when something starts and one when
+it ends, as JSON lines with `--json`. What's already there when it starts is skipped unless you pass `--since`.
+It keeps trying through network blips and stops on a login or permission error. It compares times with the
+server, so keep the two clocks within a few minutes of each other.
+
+Shell completion:
+
+```sh
+source <(sternlight completion bash)          # add to ~/.bashrc
+source <(sternlight completion zsh)           # add to ~/.zshrc
+sternlight completion fish > ~/.config/fish/completions/sternlight.fish
 ```
 
 Times take RFC 3339, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM[:SS]` in local time, Unix seconds (the form in event IDs),
@@ -107,13 +132,14 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not found. Commands that delete things wan
 
 | Group | Commands |
 | --- | --- |
-| `events` | list, show, snapshot, thumbnail, clip, retain, unretain, describe, sublabel, create, end, delete |
-| `reviews` | list, show, mark, unmark, clip |
+| `events` | list, show, watch, snapshot, thumbnail, clip, retain, unretain, describe, sublabel, create, end, delete |
+| `reviews` | list, show, watch, mark, unmark, clip |
 | `cameras` | list, snapshot |
 | `recordings` | list, summary, gaps, clip |
 | `exports` | list, show, start, wait, download, rename, delete |
 | `cases` | list, show, create, edit, assign, archive, delete (Frigate 0.18) |
-| `system` | version, stats, config |
+| `system` | check, version, stats, config |
+| `completion` | bash, zsh, fish |
 
 Writes like rename, delete and case changes need an admin login (or port 5000). CI runs against Frigate 0.18.4;
 older versions lack some endpoints, such as cases and recording gaps.

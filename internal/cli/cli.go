@@ -42,6 +42,8 @@ type Env struct {
 	HTTPClient *http.Client
 	// Now overrides time.Now (tests).
 	Now func() time.Time
+	// Sleep overrides the wait between polls in watch commands (tests).
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // usageError makes Run print the command's usage and exit with 2.
@@ -65,6 +67,9 @@ type app struct {
 	utc          bool
 	timeout      time.Duration
 	client       *frigate.Client
+	// bypassCache skips the 5 second cache Frigate's nginx keeps for API
+	// reads, for commands that poll.
+	bypassCache bool
 }
 
 // command is one leaf such as "events list".
@@ -112,6 +117,7 @@ Secrets are only read from files or the environment, never from flags.
 Times take RFC 3339, YYYY-MM-DD[ HH:MM[:SS]] in local time, Unix seconds,
 or a duration back from now such as 90m, 12h or 7d.
 
+Shell completion: "sternlight completion bash|zsh|fish".
 Run "sternlight <group>" to list its commands, "sternlight <group> <command> -h" for flags.
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found.
 `
@@ -153,6 +159,9 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if rest[0] == "help" {
 		a.printTop(env.Stdout)
 		return exitOK
+	}
+	if rest[0] == "completion" {
+		return runCompletion(env, rest[1:])
 	}
 	if rest[0] == "version" {
 		fmt.Fprintln(env.Stdout, "sternlight", version())
@@ -272,7 +281,7 @@ func printCommand(w io.Writer, g *group, c *command, fs *flag.FlagSet) {
 			return
 		}
 		name, usage := flag.UnquoteUsage(f)
-		line := "  --" + f.Name
+		line := "  " + dash(f.Name)
 		if name != "" {
 			line += " " + name
 		}
@@ -359,10 +368,7 @@ func (a *app) api() (*frigate.Client, error) {
 	if a.client != nil {
 		return a.client, nil
 	}
-	base := a.url
-	if base == "" {
-		base = a.getenv("FRIGATE_URL")
-	}
+	base := a.baseURL()
 	if base == "" {
 		return nil, errors.New("no Frigate URL: set FRIGATE_URL or pass --url")
 	}
@@ -402,6 +408,10 @@ func (a *app) api() (*frigate.Client, error) {
 		}
 	}
 
+	if a.bypassCache {
+		opts = append(opts, frigate.WithHeader("X-Cache-Bypass", "1"))
+	}
+
 	hc, err := a.httpClient()
 	if err != nil {
 		return nil, err
@@ -413,6 +423,13 @@ func (a *app) api() (*frigate.Client, error) {
 	}
 	a.client = c
 	return c, nil
+}
+
+func (a *app) baseURL() string {
+	if a.url != "" {
+		return a.url
+	}
+	return a.getenv("FRIGATE_URL")
 }
 
 // httpClient builds the HTTP client. Timeouts are applied per call through
