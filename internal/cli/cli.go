@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime/debug"
 	"sort"
@@ -365,6 +366,9 @@ func (a *app) api() (*frigate.Client, error) {
 	if base == "" {
 		return nil, errors.New("no Frigate URL: set FRIGATE_URL or pass --url")
 	}
+	if u, err := url.Parse(base); err == nil && u.User != nil {
+		return nil, errors.New("credentials don't go in the URL; use --password-file, --token-file or --header-file")
+	}
 	opts := []frigate.Option{frigate.WithUserAgent("sternlight/" + version())}
 
 	tok, err := a.token()
@@ -391,6 +395,11 @@ func (a *app) api() (*frigate.Client, error) {
 	}
 	for _, h := range headers {
 		opts = append(opts, frigate.WithHeader(h[0], h[1]))
+		// A proxy that wants its own Authorization header (basic auth, say)
+		// leaves the Frigate token to travel as the session cookie.
+		if strings.EqualFold(h[0], "Authorization") && (tok != "" || user != "") {
+			opts = append(opts, frigate.WithTokenTransport(frigate.TokenCookie))
+		}
 	}
 
 	hc, err := a.httpClient()

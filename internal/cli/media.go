@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,20 +61,20 @@ func (a *app) save(ctx context.Context, o *outFlags, defName string, open func(c
 		_, err = io.Copy(a.env.Stdout, rc)
 		return err
 	}
-	if !o.force {
-		if _, err := os.Lstat(target); err == nil {
-			return fmt.Errorf("%s exists; pass --force to overwrite", target)
-		}
-	}
-	rc, err := open(ctx)
-	if err != nil {
+	if err := o.check(target); err != nil {
 		return err
 	}
-	defer rc.Close()
 	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".part-*")
 	if err != nil {
 		return err
 	}
+	rc, err := open(ctx)
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	defer rc.Close()
 	n, err := io.Copy(tmp, rc)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -85,11 +86,11 @@ func (a *app) save(ctx context.Context, o *outFlags, defName string, open func(c
 		os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	if err := os.Chmod(tmp.Name(), fileMode()); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
+	if err := place(tmp.Name(), target, o.force); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
@@ -106,4 +107,43 @@ func bytesReader(b []byte, err error) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return io.NopCloser(strings.NewReader(string(b))), nil
+}
+
+// check fails early, before anything is fetched or started, when target
+// can't be written: it exists without --force, or its directory is missing.
+func (o *outFlags) check(target string) error {
+	if target == "" || target == "-" {
+		return nil
+	}
+	if !o.force {
+		if _, err := os.Lstat(target); err == nil {
+			return fmt.Errorf("%s exists; pass --force to overwrite", target)
+		}
+	}
+	if st, err := os.Stat(filepath.Dir(target)); err != nil {
+		return err
+	} else if !st.IsDir() {
+		return fmt.Errorf("%s is not a directory", filepath.Dir(target))
+	}
+	return nil
+}
+
+// place moves the finished temp file to target. Without force it links
+// first, which fails if target appeared in the meantime.
+func place(tmp, target string, force bool) error {
+	if force {
+		return os.Rename(tmp, target)
+	}
+	err := os.Link(tmp, target)
+	if err == nil {
+		return os.Remove(tmp)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s exists; pass --force to overwrite", target)
+	}
+	// Some file systems have no hard links.
+	if _, serr := os.Lstat(target); serr == nil {
+		return fmt.Errorf("%s exists; pass --force to overwrite", target)
+	}
+	return os.Rename(tmp, target)
 }

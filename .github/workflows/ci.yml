@@ -73,6 +73,8 @@ jobs:
       - name: Binary smoke test
         env:
           FRIGATE_URL: http://127.0.0.1:5000
+          FRIGATE_USER: ""
+          FRIGATE_PASSWORD: ""
         run: |
           go build -o sternlight .
           ./sternlight --version

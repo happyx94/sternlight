@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path"
 	"time"
 
 	frigate "github.com/happyx94/frigate-client-go"
@@ -201,6 +202,14 @@ func exportsStart() *command {
 			if w.timeout <= 0 {
 				return usagef("--wait-timeout must be more than 0")
 			}
+			if !download && (o.path != "" || o.force) {
+				return usagef("-o and --force go with --download")
+			}
+			if download {
+				if err := o.check(o.path); err != nil {
+					return err
+				}
+			}
 			c, err := a.api()
 			if err != nil {
 				return err
@@ -220,7 +229,7 @@ func exportsStart() *command {
 			}
 			exp, err := a.waitExport(ctx, c, id, w.timeout)
 			if err != nil {
-				return fmt.Errorf("export %s: %w", id, err)
+				return err
 			}
 			if download {
 				return a.save(ctx, &o, exp.ID+".mp4", func(ctx context.Context) (io.ReadCloser, error) {
@@ -290,7 +299,11 @@ func exportsDownload() *command {
 				return fmt.Errorf("export %s is still being written; run \"sternlight exports wait %s\" first", e.ID, e.ID)
 			}
 			if thumb {
-				return a.save(ctx, &o, e.ID+".webp", func(ctx context.Context) (io.ReadCloser, error) {
+				ext := path.Ext(e.ThumbPath)
+				if ext == "" {
+					ext = ".webp"
+				}
+				return a.save(ctx, &o, e.ID+ext, func(ctx context.Context) (io.ReadCloser, error) {
 					cctx, cancel := a.call(ctx)
 					defer cancel()
 					return bytesReader(c.ExportThumbnail(cctx, *e))

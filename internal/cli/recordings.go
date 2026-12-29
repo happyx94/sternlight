@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -64,7 +65,9 @@ func recordingsList() *command {
 func (a *app) zoneName(flagTZ string) (string, error) {
 	tz := flagTZ
 	if tz == "" && !a.utc {
-		tz = a.getenv("TZ")
+		if tz = localZone(a.getenv("TZ")); tz == "" {
+			return "UTC", nil
+		}
 	}
 	if tz == "" {
 		return "UTC", nil
@@ -254,4 +257,24 @@ func clipRange(a *app, start, end string) (s, e time.Time, err error) {
 		return s, e, usagef("--end must be later than --start")
 	}
 	return s, e, nil
+}
+
+// localZone names the local IANA zone from TZ (a leading ":" allowed) or the
+// /etc/localtime link, or returns "" when neither gives a usable name.
+func localZone(env string) string {
+	tz := strings.TrimPrefix(env, ":")
+	if tz == "" {
+		if l, err := os.Readlink("/etc/localtime"); err == nil {
+			if i := strings.LastIndex(l, "zoneinfo/"); i >= 0 {
+				tz = l[i+len("zoneinfo/"):]
+			}
+		}
+	}
+	if tz == "" || tz == "Local" {
+		return ""
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return ""
+	}
+	return tz
 }

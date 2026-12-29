@@ -109,7 +109,7 @@ func camerasSnapshot() *command {
 				return err
 			}
 			opt := &frigate.SnapshotOptions{BoundingBox: bbox, Timestamp: stamp, Height: height, Quality: quality}
-			def := args[0] + "-" + a.now().Format("20060102-150405") + ".jpg"
+			def := args[0] + "-" + a.now().In(a.loc()).Format("20060102-150405") + ".jpg"
 			return a.save(ctx, &o, def, func(ctx context.Context) (io.ReadCloser, error) {
 				cctx, cancel := a.call(ctx)
 				defer cancel()

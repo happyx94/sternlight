@@ -40,7 +40,8 @@ you know what you're connecting to.
 
 Secrets only come from files or the environment, never from flags, so they stay out of shell history and `ps`.
 For a proxy in front of Frigate (Cloudflare Access, an auth proxy, basic auth), put its headers in a file, one
-`Name: value` per line, and point `--header-file` or `FRIGATE_HEADER_FILE` at it:
+`Name: value` per line, and point `--header-file` or `FRIGATE_HEADER_FILE` at it. If that includes an
+`Authorization` header, the Frigate login travels as a cookie instead. Credentials in the URL itself are refused.
 
 ```
 CF-Access-Client-Id: 1234.access
@@ -98,7 +99,7 @@ sternlight events list --camera front_door --label person --after 8h --has-snaps
 ```
 
 Files land under a name built from the ID unless you pass `-o`. `-o -` writes to stdout. An existing file is left
-alone unless you add `--force`, and a failed download leaves nothing behind.
+alone unless you add `--force`, and an interrupted download leaves no partial file.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found. Commands that delete things want `--yes`.
 

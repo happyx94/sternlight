@@ -554,3 +554,56 @@ func TestParseAgo(t *testing.T) {
 		}
 	}
 }
+
+func TestURLCredentialsRefused(t *testing.T) {
+	f := newFake(t)
+	u := strings.Replace(f.srv.URL, "://", "://bob:hunter2pw@", 1)
+	r := runWith(t, map[string]string{"FRIGATE_URL": u}, "system", "version")
+	if r.code != exitError || strings.Contains(r.stdout+r.stderr, "hunter2pw") || len(f.requests()) != 0 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAuthorizationHeaderWithToken(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /version", 200, "0.18.4")
+	dir := t.TempDir()
+	hf := filepath.Join(dir, "h")
+	os.WriteFile(hf, []byte("Authorization: Basic cHJveHk6cHc=\n"), 0o600)
+	r := runWith(t, map[string]string{"FRIGATE_URL": f.srv.URL, "FRIGATE_TOKEN": testToken, "FRIGATE_HEADER_FILE": hf}, "system", "version")
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	h := f.last("GET /version").header
+	if h.Get("Authorization") != "Basic cHJveHk6cHc=" || !strings.Contains(h.Get("Cookie"), "frigate_token=") {
+		t.Fatalf("headers %v", h)
+	}
+}
+
+func TestExportStartOutputChecks(t *testing.T) {
+	f := newFake(t)
+	if r := f.run(t, "exports", "start", "front", "--start", "1h", "-o", "x.mp4"); r.code != exitUsage {
+		t.Fatalf("-o without --download: %+v", r)
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "have.mp4")
+	os.WriteFile(out, []byte("x"), 0o644)
+	if r := f.run(t, "exports", "start", "front", "--start", "1h", "--download", "-o", out); r.code != exitError || !strings.Contains(r.stderr, "exists") {
+		t.Fatalf("existing file: %+v", r)
+	}
+	if r := f.run(t, "exports", "start", "front", "--start", "1h", "--download", "-o", filepath.Join(dir, "nope", "a.mp4")); r.code != exitError {
+		t.Fatalf("missing dir: %+v", r)
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Fatalf("export started anyway: %d requests", n)
+	}
+}
+
+func TestLocalZone(t *testing.T) {
+	if z := localZone(":Europe/Berlin"); z != "Europe/Berlin" {
+		t.Fatalf("colon form: %q", z)
+	}
+	if z := localZone("Not/AZone"); z != "" {
+		t.Fatalf("bad zone: %q", z)
+	}
+}
