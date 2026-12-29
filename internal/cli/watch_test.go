@@ -363,6 +363,17 @@ func TestSystemCheck(t *testing.T) {
 	if res.OK || res.FailedStep != "login" || res.Version != "0.18.4-abc" {
 		t.Fatalf("result %+v", res)
 	}
+
+	// A rejected login on the first call still counts as the login step.
+	f.on("GET /version", 401, `{"message":"Login failed"}`)
+	r = f.run(t, "system", "check", "--json")
+	res = checkResult{}
+	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil {
+		t.Fatalf("json: %v %s", err, r.stdout)
+	}
+	if r.code != exitError || res.FailedStep != "login" {
+		t.Fatalf("401 on connect: %+v %+v", r, res)
+	}
 }
 
 func TestWatchSinceWindowAndResume(t *testing.T) {

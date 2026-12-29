@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	frigate "github.com/happyx94/frigate-client-go"
 )
 
 func systemGroup() *group {
@@ -226,6 +230,11 @@ func systemCheck() *command {
 			v, err := c.Version(cctx)
 			cancel()
 			if err != nil {
+				// With a user set, the client logs in before its first call,
+				// so a bad password shows up here.
+				if isAuthErr(err) {
+					return finish("login", err)
+				}
 				return finish("connect", err)
 			}
 			res.Version = strings.TrimSpace(v)
@@ -270,4 +279,9 @@ func systemCheck() *command {
 			return finish("", nil)
 		},
 	}
+}
+
+func isAuthErr(err error) bool {
+	var ae *frigate.APIError
+	return errors.As(err, &ae) && (ae.StatusCode == http.StatusUnauthorized || ae.StatusCode == http.StatusForbidden)
 }

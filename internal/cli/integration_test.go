@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -355,6 +356,7 @@ func TestIntegrationSystemCheck(t *testing.T) {
 	if r.code != exitError || strings.Contains(r.stdout+r.stderr, "not-the-password-123") {
 		t.Fatalf("bad password: %+v", r)
 	}
+	res = checkResult{}
 	l.decode(r, &res)
 	if res.OK || res.FailedStep != "login" {
 		t.Fatalf("bad password result: %+v", res)
@@ -368,62 +370,89 @@ func writeFile(t *testing.T, path, data string) {
 	}
 }
 
+// lockedBuffer is a bytes.Buffer safe to read while a watch writes to it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
 func TestIntegrationEventsWatch(t *testing.T) {
 	l := newLive(t)
 	waitFor(t, 3*time.Minute, "the camera", func() bool {
 		return l.admin("cameras", "snapshot", "test_cam", "-o", "-").code == 0
 	})
-	// --since from just before the start turns off the quiet first look, so
-	// it doesn't matter whether the event lands before or after it.
-	since := strconv.FormatInt(time.Now().Add(-2*time.Second).Unix(), 10)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// --since turns off the quiet first look, so it doesn't matter whether
+	// the event lands before or after it. Frigate backdates manual events by
+	// the pre-capture time, so reach back well past that.
+	since := strconv.FormatInt(time.Now().Add(-2*time.Minute).Unix(), 10)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var out, errb bytes.Buffer
+	var out, errb lockedBuffer
 	done := make(chan int, 1)
 	go func() {
 		env := map[string]string{"FRIGATE_URL": l.env["FRIGATE_INTERNAL_URL"]}
 		done <- Run(ctx, []string{"events", "watch", "--camera", "test_cam", "--label", "doorbell", "--since", since,
-			"--interval", "1s", "--count", "2", "--json"}, Env{
+			"--interval", "1s", "--json"}, Env{
 			Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return env[k] },
 		})
 	}()
+	stop := func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Fatalf("watch exit %d: %s", code, errb.String())
+		}
+	}
 	r := l.admin("events", "create", "test_cam", "doorbell", "--duration", "3s", "--json")
 	if r.code != 0 {
-		cancel()
-		<-done
+		stop()
 		t.Skipf("manual events not available here: %s", r.stderr)
 	}
 	var created struct{ ID string }
 	l.decode(r, &created)
 	t.Cleanup(func() { l.admin("events", "delete", created.ID, "--yes") })
 
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("watch exit %d: %s", code, errb.String())
+	// Older doorbell events may show up too; look for this one's lines.
+	var types []string
+	end := time.Now().Add(110 * time.Second)
+	for len(types) < 2 && time.Now().Before(end) {
+		time.Sleep(time.Second)
+		types = types[:0]
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var w struct {
+				Type  string
+				Event struct{ ID string }
+			}
+			if err := json.Unmarshal([]byte(line), &w); err != nil {
+				t.Fatalf("line %q: %v", line, err)
+			}
+			if w.Event.ID == created.ID {
+				types = append(types, w.Type)
+			}
 		}
-	case <-time.After(110 * time.Second):
-		cancel()
-		<-done
+	}
+	stop()
+	if len(types) < 2 {
 		if l.admin("events", "show", created.ID).code == 0 {
-			t.Fatalf("event %s exists but watch printed only %q (stderr %q)", created.ID, out.String(), errb.String())
+			t.Fatalf("event %s exists but watch printed %q for it (all output %q, stderr %q)", created.ID, types, out.String(), errb.String())
 		}
 		t.Skipf("Frigate never wrote manual event %s here", created.ID)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("watch printed: %q", out.String())
-	}
-	for i, want := range []string{"new", "end"} {
-		var w struct {
-			Type  string
-			Event struct{ ID string }
-		}
-		if err := json.Unmarshal([]byte(lines[i]), &w); err != nil {
-			t.Fatalf("line %q: %v", lines[i], err)
-		}
-		if w.Type != want || w.Event.ID != created.ID {
-			t.Fatalf("line %d: %+v, want %s %s", i, w, want, created.ID)
-		}
+	if len(types) != 2 || types[0] != "new" || types[1] != "end" {
+		t.Fatalf("lines for %s: %q", created.ID, types)
 	}
 }
