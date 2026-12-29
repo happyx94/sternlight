@@ -1,10 +1,91 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        go: ["1.23", "stable"]
     steps:
-      - run: echo ok
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: gofmt
+        if: matrix.go == 'stable'
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go vet -tags integration ./...
+      - run: go test -race -count=1 ./...
+      - name: Cross build
+        run: |
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null . || exit 1
+          done
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FRIGATE_IMAGE: ghcr.io/blakeblackshear/frigate:0.18.4
+      FRIGATE_INTERNAL_URL: http://127.0.0.1:5000
+      FRIGATE_AUTH_URL: https://127.0.0.1:8971
+      FRIGATE_USER: citest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Start Frigate
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "FRIGATE_PASSWORD=$pw" >> "$GITHUB_ENV"
+          ps=$(openssl rand -hex 16)
+          echo "::add-mask::$ps"
+          echo "FRIGATE_PROXY_SECRET=$ps" >> "$GITHUB_ENV"
+          mkdir -p /tmp/frigate/config /tmp/frigate/media
+          cp testdata/frigate.yml /tmp/frigate/config/config.yml
+          for i in 1 2 3; do docker pull -q "$FRIGATE_IMAGE" && break; [ "$i" = 3 ] && exit 1; sleep 15; done
+          docker run -d --name frigate --shm-size=256m \
+            -p 5000:5000 -p 8971:8971 \
+            -v /tmp/frigate/config:/config -v /tmp/frigate/media:/media/frigate \
+            -e FRIGATE_PROXY_SECRET="$ps" \
+            "$FRIGATE_IMAGE"
+          bash .github/scripts/wait-for-service.sh http://127.0.0.1:5000/api/version frigate 300
+          curl -fsS -o /dev/null -X POST -H 'content-type: application/json' \
+            -d "{\"username\":\"$FRIGATE_USER\",\"password\":\"$pw\",\"role\":\"viewer\"}" \
+            http://127.0.0.1:5000/api/users
+      - name: Integration tests
+        run: go test -tags integration -count=1 -v -run TestIntegration ./internal/cli
+      - name: Binary smoke test
+        env:
+          FRIGATE_URL: http://127.0.0.1:5000
+        run: |
+          go build -o sternlight .
+          ./sternlight --version
+          ./sternlight system version
+          ./sternlight cameras list
+          ./sternlight cameras list --json | jq -e 'map(select(.name == "test_cam")) | length == 1'
+          ./sternlight recordings summary test_cam
+          ./sternlight cameras snapshot test_cam -o frame.jpg
+          test "$(head -c 2 frame.jpg | od -An -tx1 | tr -d ' ')" = ffd8
+          set +e
+          ./sternlight events show 1000.0-nothere; code=$?
+          set -e
+          test "$code" = 3
+      - name: Frigate logs
+        if: failure()
+        run: docker logs frigate 2>&1 | grep -iv 'password\|secret\|"GET /api\|"POST /api' | tail -150
