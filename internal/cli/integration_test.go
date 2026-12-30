@@ -245,6 +245,16 @@ func TestIntegrationEvents(t *testing.T) {
 	if !strings.Contains(r.stdout, "doorbell") {
 		t.Fatalf("show: %s", r.stdout)
 	}
+	waitFor(t, 30*time.Second, "the timeline entry", func() bool {
+		r := l.admin("events", "timeline", id, "--json")
+		return r.code == 0 && strings.Contains(r.stdout, `"source_id": "`+id+`"`)
+	})
+	l.must(l.admin("events", "plate", id, "CI4242"), "plate")
+	waitFor(t, 30*time.Second, "the plate in the lookup", func() bool {
+		r := l.admin("events", "plates")
+		return r.code == 0 && strings.Contains(r.stdout, "CI4242")
+	})
+	l.must(l.admin("events", "plate", id, ""), "clear plate")
 	l.must(l.admin("events", "delete", id, "--yes"), "delete")
 	waitFor(t, 30*time.Second, "the event to go", func() bool {
 		return l.admin("events", "show", id).code == exitNotFound
@@ -455,4 +465,26 @@ func TestIntegrationEventsWatch(t *testing.T) {
 	if len(types) != 2 || types[0] != "new" || types[1] != "end" {
 		t.Fatalf("lines for %s: %q", created.ID, types)
 	}
+}
+
+func TestIntegrationLookupsAndSummary(t *testing.T) {
+	l := newLive(t)
+	for _, args := range [][]string{
+		{"events", "labels", "--json"},
+		{"events", "sublabels", "--split", "--json"},
+		{"events", "plates", "--json"},
+		{"events", "timeline", "--camera", "test_cam", "--limit", "5", "--json"},
+	} {
+		var v []any
+		l.decode(l.must(l.admin(args...), strings.Join(args, " ")), &v)
+	}
+	var s struct {
+		Last24Hours map[string]int `json:"last24Hours"`
+		Days        []any          `json:"days"`
+	}
+	l.decode(l.must(l.admin("reviews", "summary", "--tz", "UTC", "--json"), "reviews summary"), &s)
+	if s.Last24Hours == nil || s.Days == nil {
+		t.Fatalf("summary: %+v", s)
+	}
+	l.must(l.admin("reviews", "summary"), "reviews summary table")
 }

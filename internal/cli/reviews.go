@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"strings"
 
@@ -13,8 +15,8 @@ func reviewsGroup() *group {
 	return &group{
 		name:     "reviews",
 		aliases:  []string{"rv"},
-		short:    "alerts and detections: list, watch, show, mark reviewed, clips",
-		commands: []*command{reviewsList(), reviewsShow(), reviewsMark(true), reviewsMark(false), reviewsClip(), reviewsWatch()},
+		short:    "alerts and detections: list, watch, show, summary, mark reviewed, clips, delete",
+		commands: []*command{reviewsList(), reviewsShow(), reviewsSummary(), reviewsMark(true), reviewsMark(false), reviewsClip(), reviewsDelete(), reviewsWatch()},
 	}
 }
 
@@ -193,6 +195,123 @@ func reviewsClip() *command {
 			return a.save(ctx, &o, args[0]+".mp4", func(ctx context.Context) (io.ReadCloser, error) {
 				return c.ReviewClip(ctx, args[0])
 			})
+		},
+	}
+}
+
+func reviewsSummary() *command {
+	var (
+		cameras, labels, zones listFlag
+		tz                     string
+		days                   int
+	)
+	return &command{
+		name:  "summary",
+		short: "count alerts and detections, total and unreviewed (for you), for the last 24h and each day",
+		flags: func(fs *flag.FlagSet) {
+			fs.Var(&cameras, "camera", "only these cameras")
+			fs.Var(&labels, "label", "only these labels (audio labels count in the 24h row only)")
+			fs.Var(&zones, "zone", "only these zones (Frigate applies this to the 24h row only)")
+			fs.StringVar(&tz, "tz", "", "IANA time zone for where days begin (default $TZ, else UTC)")
+			fs.IntVar(&days, "days", 14, "show at most this many days, newest first, in the table and --json (0 for all)")
+		},
+		run: func(ctx context.Context, a *app, fs *flag.FlagSet, args []string) error {
+			if err := wantArgs(args, 0, "no arguments"); err != nil {
+				return err
+			}
+			if days < 0 {
+				return usagef("--days can't be negative")
+			}
+			zone, err := a.zoneName(tz)
+			if err != nil {
+				return err
+			}
+			c, err := a.api()
+			if err != nil {
+				return err
+			}
+			cctx, cancel := a.call(ctx)
+			defer cancel()
+			s, err := c.ReviewSummary(cctx, frigate.ReviewSummaryQuery{Cameras: cameras, Labels: labels, Zones: zones, Timezone: zone})
+			if err != nil {
+				return err
+			}
+			if days > 0 && len(s.Days) > days {
+				s.Days = s.Days[:days]
+			}
+			if a.json {
+				return printJSON(a.env.Stdout, s)
+			}
+			t := newTable(a.env.Stdout, "DAY", "ALERTS", "NEW_ALERTS", "DETECTIONS", "NEW_DETECTIONS")
+			counts := func(day string, c frigate.ReviewCounts) {
+				t.row(day, c.TotalAlert, unreviewed(c.TotalAlert, c.ReviewedAlert), c.TotalDetection, unreviewed(c.TotalDetection, c.ReviewedDetection))
+			}
+			counts("24h", s.Last24Hours)
+			for _, d := range s.Days {
+				counts(d.Day, d.ReviewCounts)
+			}
+			return t.flush()
+		},
+	}
+}
+
+func unreviewed(total, reviewed int) int {
+	if reviewed >= total {
+		return 0
+	}
+	return total - reviewed
+}
+
+func reviewsDelete() *command {
+	var yes bool
+	return &command{
+		name:  "delete",
+		args:  "ID...",
+		short: "delete review items and the recordings they cover, for every user (admin)",
+		flags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&yes, "yes", false, "confirm the delete")
+		},
+		run: func(ctx context.Context, a *app, fs *flag.FlagSet, args []string) error {
+			if err := wantSome(args, "one or more review IDs"); err != nil {
+				return err
+			}
+			ids := []string{}
+			seen := map[string]bool{}
+			for _, id := range args {
+				if id == "" {
+					return usagef("review IDs can't be empty")
+				}
+				if !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+			if !yes {
+				return errors.New("this also deletes the camera's recordings for those times and can't be undone; pass --yes to go ahead")
+			}
+			c, err := a.api()
+			if err != nil {
+				return err
+			}
+			// Frigate ignores unknown IDs and writes an in-progress item back, so check each one first
+			// and delete nothing unless all of them can go.
+			for _, id := range ids {
+				cctx, cancel := a.call(ctx)
+				r, err := c.Review(cctx, id)
+				cancel()
+				if err != nil {
+					return fmt.Errorf("%s (nothing deleted): %w", id, err)
+				}
+				if r.InProgress() {
+					return fmt.Errorf("%s is still in progress and Frigate would write it back; try again once it ends (nothing deleted)", id)
+				}
+			}
+			cctx, cancel := a.call(ctx)
+			defer cancel()
+			if err := c.DeleteReviews(cctx, ids...); err != nil {
+				return fmt.Errorf("delete reviews: %w", err)
+			}
+			return a.done(len(ids), "deleted")
 		},
 	}
 }

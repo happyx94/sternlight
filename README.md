@@ -65,10 +65,15 @@ sternlight events clip 1766232000.5-abc123 -o porch.mp4
 sternlight events retain 1766232000.5-abc123
 sternlight events create front_door doorbell --duration 20s
 sternlight events delete 1766232000.5-abc123 --yes
+sternlight events timeline 1766232000.5-abc123
+sternlight events labels --camera driveway
+sternlight events plates
+sternlight events plate 1766232000.5-abc123 ABC1234
 
 sternlight reviews list --severity alert --reviewed=false
 sternlight reviews mark 1766232000.1-xyz 1766232900.4-uvw
 sternlight reviews clip 1766232000.1-xyz
+sternlight reviews summary --days 7
 
 sternlight recordings summary driveway --tz America/Chicago
 sternlight recordings gaps --after 24h
@@ -132,8 +137,8 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not found. Commands that delete things wan
 
 | Group | Commands |
 | --- | --- |
-| `events` | list, show, watch, snapshot, thumbnail, clip, retain, unretain, describe, sublabel, create, end, delete |
-| `reviews` | list, show, watch, mark, unmark, clip |
+| `events` | list, show, watch, timeline, snapshot, thumbnail, clip, retain, unretain, describe, sublabel, plate, labels, sublabels, plates, create, end, delete |
+| `reviews` | list, show, watch, summary, mark, unmark, clip, delete |
 | `cameras` | list, snapshot |
 | `recordings` | list, summary, gaps, clip |
 | `exports` | list, show, start, wait, download, rename, delete |
@@ -141,8 +146,15 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not found. Commands that delete things wan
 | `system` | check, version, stats, config |
 | `completion` | bash, zsh, fish |
 
-Writes like rename, delete and case changes need an admin login (or port 5000). CI runs against Frigate 0.18.4;
-older versions lack some endpoints, such as cases and recording gaps.
+`reviews delete` is not a cleanup of the review list. It deletes the item for every user, and Frigate also deletes
+every recording segment of that camera that overlaps it, so clips of the tracked objects in it stop playing
+(snapshots stay). sternlight checks every ID first and deletes nothing if one is unknown or still in progress, since
+Frigate would write an ongoing item back.
+
+`events timeline --camera` lists the oldest entries Frigate still has; pass event IDs for recent objects.
+
+Writes like rename, delete, plate and case changes need an admin login (or port 5000). CI runs against Frigate 0.18.4;
+older versions lack some endpoints, such as cases and recording gaps (0.18) and license plates (0.16).
 
 ## License
 

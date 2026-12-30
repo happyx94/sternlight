@@ -17,11 +17,11 @@ func eventsGroup() *group {
 	return &group{
 		name:    "events",
 		aliases: []string{"ev"},
-		short:   "tracked objects: list, watch, show, snapshots, clips, retain, delete",
+		short:   "tracked objects: list, watch, show, timeline, media, labels, plates, delete",
 		commands: []*command{
 			eventsList(), eventsShow(), eventsSnapshot(), eventsThumbnail(), eventsClip(),
-			eventsRetain(true), eventsRetain(false), eventsDescribe(), eventsSubLabel(),
-			eventsCreate(), eventsEnd(), eventsDelete(), eventsWatch(),
+			eventsTimeline(), eventsRetain(true), eventsRetain(false), eventsDescribe(), eventsSubLabel(), eventsPlate(),
+			eventsLabels(), eventsSubLabels(), eventsPlates(), eventsCreate(), eventsEnd(), eventsDelete(), eventsWatch(),
 		},
 	}
 }
