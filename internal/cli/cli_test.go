@@ -543,6 +543,8 @@ func TestParseAgo(t *testing.T) {
 		"2026-12-01T18:30:15":  time.Date(2026, 12, 1, 18, 30, 15, 0, berlin),
 		"2026-12-01T18:30:00Z": time.Date(2026, 12, 1, 18, 30, 0, 0, time.UTC),
 		"1766232000":           time.Unix(1766232000, 0),
+		"1766232000.5":         time.Unix(1766232000, 500_000_000),
+		"36500d":               fixedNow.Add(-36500 * 24 * time.Hour),
 	}
 	for in, want := range cases {
 		got, err := parseAgo(in, fixedNow, berlin)
@@ -550,7 +552,7 @@ func TestParseAgo(t *testing.T) {
 			t.Errorf("parseAgo(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "soon", "-2h", "0d", "40000d"} {
+	for _, bad := range []string{"", "soon", "-2h", "0d", "40000d", "36501d", "NaNd", "nand", "+Infd", "NaN", "0", "253402300800", "2026-02-30", "2026-12-01 25:00"} {
 		if _, err := parseAgo(bad, fixedNow, berlin); err == nil {
 			t.Errorf("parseAgo(%q) should fail", bad)
 		}

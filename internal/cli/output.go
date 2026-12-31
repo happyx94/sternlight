@@ -153,7 +153,8 @@ func parseDays(s string) (time.Duration, bool, error) {
 	const maxDays = 36500
 	if strings.HasSuffix(s, "d") {
 		n, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64)
-		if err != nil || n <= 0 || n > maxDays {
+		// Written so NaN fails too: "NaNd" parses as a float.
+		if err != nil || !(n > 0 && n <= maxDays) {
 			return 0, true, fmt.Errorf("bad duration %q: want more than 0 and at most %dd", s, maxDays)
 		}
 		return time.Duration(n * float64(24*time.Hour)), true, nil
