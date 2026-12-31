@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	frigate "github.com/happyx94/frigate-client-go"
 )
@@ -178,25 +179,78 @@ func reviewsMark(on bool) *command {
 }
 
 func reviewsClip() *command {
-	var o outFlags
+	var (
+		o       outFlags
+		padding time.Duration
+	)
 	return &command{
 		name:  "clip",
 		args:  "ID",
 		short: "save the MP4 clip of a review item",
-		flags: o.register,
+		flags: func(fs *flag.FlagSet) {
+			o.register(fs)
+			fs.DurationVar(&padding, "padding", 0, "also include this much before the start and after the end, such as 5s (an ongoing item runs to now)")
+		},
 		run: func(ctx context.Context, a *app, fs *flag.FlagSet, args []string) error {
 			if err := wantArgs(args, 1, "a review ID"); err != nil {
+				return err
+			}
+			if padding < 0 {
+				return usagef("--padding can't be negative")
+			}
+			def := args[0] + ".mp4"
+			target := o.path
+			if target == "" {
+				target = safeName(def)
+			}
+			if err := o.check(target); err != nil {
 				return err
 			}
 			c, err := a.api()
 			if err != nil {
 				return err
 			}
-			return a.save(ctx, &o, args[0]+".mp4", func(ctx context.Context) (io.ReadCloser, error) {
-				return c.ReviewClip(ctx, args[0])
+			cctx, cancel := a.call(ctx)
+			r, err := c.Review(cctx, args[0])
+			cancel()
+			if err != nil {
+				return err
+			}
+			start, end := reviewClipRange(r, padding, a.now())
+			if !end.After(start) {
+				return fmt.Errorf("review item %s has no length, so there is no clip", args[0])
+			}
+			// Frigate 0.18 has /review/{id}/clip.mp4, but it only cuts the same range
+			// from the camera's recordings. Asking for the range directly works on
+			// 0.14 and later too.
+			return a.save(ctx, &o, def, func(ctx context.Context) (io.ReadCloser, error) {
+				return c.RecordingClip(ctx, r.Camera, start, end)
 			})
 		},
 	}
+}
+
+// reviewClipRange returns the recording range Frigate's own review clip uses:
+// start to end widened by padding, and up to now while the item is ongoing.
+// Both ends are widened to whole seconds: Frigate 0.14 only matches the clip
+// route when both times are whole or both have a fraction, and Frigate cuts
+// on whole seconds anyway.
+func reviewClipRange(r *frigate.ReviewSegment, padding time.Duration, now time.Time) (start, end time.Time) {
+	start = r.StartTime.Time().Add(-padding)
+	if r.InProgress() {
+		end = now
+		if !end.After(start) {
+			// this clock is behind Frigate's; recordings past the end are ignored
+			end = start.Add(time.Minute)
+		}
+	} else {
+		end = r.EndTime.Time().Add(padding)
+	}
+	start = start.Truncate(time.Second)
+	if t := end.Truncate(time.Second); !t.Equal(end) {
+		end = t.Add(time.Second)
+	}
+	return start, end
 }
 
 func reviewsSummary() *command {

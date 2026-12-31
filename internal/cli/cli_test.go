@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	frigate "github.com/happyx94/frigate-client-go"
 )
 
 const testToken = "eyJhbGciOiJIUzI1NiJ9.test.sig"
@@ -605,5 +607,85 @@ func TestLocalZone(t *testing.T) {
 	}
 	if z := localZone("Not/AZone"); z != "" {
 		t.Fatalf("bad zone: %q", z)
+	}
+}
+
+func TestReviewClipUsesRecordings(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /review/r1", 200, `{"id":"r1","camera":"front door","start_time":1766228400.25,"end_time":1766228460.5,"severity":"alert"}`)
+	f.on("GET /front%20door/start/1766228395/end/1766228466/clip.mp4", 200, "MP4")
+	out := filepath.Join(t.TempDir(), "r.mp4")
+	r := f.run(t, "reviews", "clip", "r1", "--padding", "5s", "-o", out)
+	if r.code != 0 {
+		t.Fatalf("%+v %v", r, f.requests())
+	}
+	if b, _ := os.ReadFile(out); string(b) != "MP4" {
+		t.Fatalf("clip %q", b)
+	}
+	for _, q := range f.requests() {
+		if strings.HasPrefix(q.path, "/review/r1/clip") {
+			t.Fatalf("asked for the 0.18-only review clip: %v", f.requests())
+		}
+	}
+}
+
+func TestReviewClipOngoingRunsToNow(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /review/r2", 200, `{"id":"r2","camera":"front","start_time":1766231940.5,"end_time":null,"severity":"alert"}`)
+	// padding moves the start back; the end stays at now
+	f.on("GET /front/start/1766231935/end/1766232000/clip.mp4", 200, "MP4")
+	out := filepath.Join(t.TempDir(), "r.mp4")
+	if r := f.run(t, "reviews", "clip", "r2", "--padding", "5s", "-o", out); r.code != 0 {
+		t.Fatalf("%+v %v", r, f.requests())
+	}
+}
+
+func TestReviewClipRangeWholeSeconds(t *testing.T) {
+	now := time.Unix(1766232000, 300_000_000)
+	end := frigate.Timestamp(1766228460.2)
+	for _, tc := range []struct {
+		name       string
+		r          frigate.ReviewSegment
+		start, end int64
+	}{
+		{"whole start, fractional end", frigate.ReviewSegment{StartTime: 1766228400, EndTime: &end}, 1766228400, 1766228461},
+		{"ongoing, fractional now", frigate.ReviewSegment{StartTime: 1766231940}, 1766231940, 1766232001},
+		{"ongoing, clock behind", frigate.ReviewSegment{StartTime: 1766232100}, 1766232100, 1766232160},
+	} {
+		s, e := reviewClipRange(&tc.r, 0, now)
+		if s.Unix() != tc.start || e.Unix() != tc.end || s.Nanosecond() != 0 || e.Nanosecond() != 0 {
+			t.Errorf("%s: got %v..%v", tc.name, frigate.TimestampOf(s), frigate.TimestampOf(e))
+		}
+	}
+}
+
+func TestReviewClipChecksFileFirst(t *testing.T) {
+	f := newFake(t)
+	out := filepath.Join(t.TempDir(), "r.mp4")
+	os.WriteFile(out, []byte("old"), 0o600)
+	if r := f.run(t, "reviews", "clip", "r1", "-o", out); r.code != exitError || len(f.requests()) != 0 {
+		t.Fatalf("%+v %v", r, f.requests())
+	}
+}
+
+func TestReviewClipErrors(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /review/gone", 404, `{"success":false,"message":"Review not found"}`)
+	f.on("GET /review/flat", 200, `{"id":"flat","camera":"front","start_time":1766228400,"end_time":1766228400,"severity":"alert"}`)
+	f.on("GET /review/norec", 200, `{"id":"norec","camera":"front","start_time":1766228400,"end_time":1766228460,"severity":"alert"}`)
+	f.on("GET /front/start/1766228400/end/1766228460/clip.mp4", 400, `{"success":false,"message":"No recordings found for the specified time range"}`)
+	dir := t.TempDir()
+	for id, want := range map[string]int{"gone": exitNotFound, "flat": exitError, "norec": exitError} {
+		r := f.run(t, "reviews", "clip", id, "-o", filepath.Join(dir, id+".mp4"))
+		if r.code != want {
+			t.Errorf("%s: want exit %d, got %+v", id, want, r)
+		}
+	}
+	before := len(f.requests())
+	if r := f.run(t, "reviews", "clip", "norec", "--padding", "-1s"); r.code != exitUsage || len(f.requests()) != before {
+		t.Errorf("negative padding: %+v", r)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("left files behind: %v", entries)
 	}
 }

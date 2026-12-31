@@ -72,7 +72,7 @@ sternlight events plate 1766232000.5-abc123 ABC1234
 
 sternlight reviews list --severity alert --reviewed=false
 sternlight reviews mark 1766232000.1-xyz 1766232900.4-uvw
-sternlight reviews clip 1766232000.1-xyz
+sternlight reviews clip 1766232000.1-xyz --padding 5s
 sternlight reviews summary --days 7
 
 sternlight recordings summary driveway --tz America/Chicago
@@ -155,6 +155,8 @@ Frigate would write an ongoing item back.
 
 Writes like rename, delete, plate and case changes need an admin login (or port 5000). CI runs against Frigate 0.18.4;
 older versions lack some endpoints, such as cases and recording gaps (0.18) and license plates (0.16).
+`reviews clip` cuts the item's time range from the camera's recordings, as Frigate 0.18's own review clip does, so it
+doesn't need that 0.18 endpoint.
 
 ## License
 
